@@ -215,8 +215,28 @@ wrote are in the test suite.
 | `extra_pattern` | `HUMANAUTH_EXTRA_PATTERN` | none |
 | `ttl_seconds` (30–3600) | `HUMANAUTH_TTL_SECONDS` | `300` |
 | `min_assurance` (`tap`, `biometric`, `elevated`) | `HUMANAUTH_MIN_ASSURANCE` | `biometric` |
+| `agent_context` (`off` or `on`) | `HUMANAUTH_AGENT_CONTEXT` | `off` |
 | `on_error` (`deny` or `ask`) | `HUMANAUTH_ON_ERROR` | `deny` |
 | `platform_url` (https) | `HUMANAUTH_PLATFORM_URL` | `https://api.humanauth.ai` |
+
+### Showing the task on the approval
+
+With `agent_context` set to `on`, each approval also carries what Claude says
+it is doing. The approver sees it in a block headed "Agent says", apart from
+the fields being approved:
+
+- **Task:** your latest prompt in the session, first 500 characters.
+- **Reason:** the tool call's own `description`, when it has one (Bash does).
+- **Request N for this task:** how many approvals this prompt has asked for.
+
+Both texts are cleaned before they leave your machine: whitespace collapsed,
+credentials masked, hidden characters written out as `⟨U+…⟩`. They travel in
+the plan, so the receipt covers them. They never decide what needs approval
+or what runs.
+
+It is off by default because it sends prompt text to HumanAuth and to whoever
+approves, which may be someone else when the approver is a group. With it off,
+the plugin records no prompt and sends nothing from one.
 
 `on_error` only applies when the platform cannot be reached or the plugin
 is misconfigured. A denial, a timeout, an unverifiable receipt, a tool

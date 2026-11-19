@@ -72,7 +72,7 @@ var require_canonicalize = __commonJS({
 
 // src/hook.ts
 import { appendFileSync, mkdirSync as mkdirSync3, writeFileSync as writeFileSync2, statSync as statSync3 } from "node:fs";
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash6 } from "node:crypto";
 import { join as join3 } from "node:path";
 import { homedir } from "node:os";
 
@@ -3112,7 +3112,7 @@ function textFields(plan, name, value) {
   if (changed) plan[`${name}_masked`] = true;
   if (DECEPTIVE_CHARS.test(value)) plan[`${name}_has_control_chars`] = true;
 }
-function buildPlan(input) {
+function buildPlan(input, agent) {
   if (typeof input.session_id !== "string" || !ID.test(input.session_id)) {
     throw new PlanError("session_id missing or malformed");
   }
@@ -3187,6 +3187,14 @@ function buildPlan(input) {
       if (!("input" in plan)) plan.input_sha256 = sha256(canonical);
       break;
     }
+  }
+  if (agent) {
+    const extra = {};
+    if (agent.task) extra.agent_task = agent.task;
+    if (agent.reason) extra.agent_reason = agent.reason;
+    if (agent.taskId && (agent.task || agent.reason)) extra.agent_task_id = agent.taskId;
+    const withExtra = { ...plan, ...extra };
+    if (Buffer.byteLength(JSON.stringify(withExtra), "utf8") <= PLAN_BYTES_LIMIT) Object.assign(plan, extra);
   }
   const bytes = Buffer.byteLength(JSON.stringify(plan), "utf8");
   if (bytes > PLAN_BYTES_LIMIT) {
@@ -3292,7 +3300,12 @@ function loadSession(dataDir, sessionId, now = Date.now()) {
   try {
     const parsed = JSON.parse(readFileSync2(file, "utf8"));
     if (typeof parsed.started_at === "number" && Array.isArray(parsed.written)) {
-      return { session: sessionId, started_at: parsed.started_at, written: parsed.written.filter((p) => typeof p === "string") };
+      const state2 = { session: sessionId, started_at: parsed.started_at, written: parsed.written.filter((p) => typeof p === "string") };
+      const pr = parsed.prompt;
+      if (pr && typeof pr.text === "string" && typeof pr.index === "number" && Number.isInteger(pr.index) && pr.index >= 1) {
+        state2.prompt = { text: pr.text, index: pr.index };
+      }
+      return state2;
     }
   } catch {
   }
@@ -3307,6 +3320,11 @@ function recordWritten(dataDir, state, filePath, cwd) {
   if (state.written.includes(abs)) return state;
   const written = [...state.written, abs].slice(-MAX_WRITTEN);
   const next = { ...state, written };
+  save(fileFor(dataDir, state.session), next);
+  return next;
+}
+function recordPrompt(dataDir, state, text) {
+  const next = { ...state, prompt: { text, index: (state.prompt?.index ?? 0) + 1 } };
   save(fileFor(dataDir, state.session), next);
   return next;
 }
@@ -3333,6 +3351,46 @@ function prune(dir, now) {
     } catch {
     }
   }
+}
+
+// src/prompt.ts
+import { createHash as createHash5 } from "node:crypto";
+var TASK_LIMIT = 500;
+var REASON_LIMIT = 1e3;
+function cleanText(text, limit) {
+  const collapsed = text.replace(/\s+/g, " ").trim();
+  const { masked } = maskSecrets(collapsed);
+  const visible = masked.replace(
+    new RegExp(DECEPTIVE_CHARS.source, "g"),
+    (ch) => `\u27E8U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}\u27E9`
+  );
+  const chars = [...visible];
+  return chars.length > limit ? chars.slice(0, limit - 1).join("") + "\u2026" : visible;
+}
+function rememberPrompt(input, cfg) {
+  if (!cfg.agentContext) return null;
+  if (typeof input.session_id !== "string" || input.session_id.length === 0) return null;
+  if (typeof input.prompt !== "string") return null;
+  const text = cleanText(input.prompt, TASK_LIMIT);
+  if (text === "") return null;
+  return recordPrompt(cfg.dataDir, loadSession(cfg.dataDir, input.session_id), text);
+}
+function agentContextFor(input, session) {
+  const fields = {};
+  if (session?.prompt) {
+    fields.task = session.prompt.text;
+    const sid = createHash5("sha256").update(session.session).digest("hex").slice(0, 16);
+    fields.taskId = `s_${sid}:${session.prompt.index}`;
+  }
+  const ti = input.tool_input;
+  if (ti !== null && typeof ti === "object" && !Array.isArray(ti)) {
+    const d = ti.description;
+    if (typeof d === "string") {
+      const reason = cleanText(d, REASON_LIMIT);
+      if (reason !== "") fields.reason = reason;
+    }
+  }
+  return fields.task || fields.reason ? fields : void 0;
 }
 
 // src/hook.ts
@@ -3398,7 +3456,8 @@ function configFromEnv(env) {
     minAssurance,
     allowInsecureUrl: env.HUMANAUTH_ALLOW_INSECURE_URL === "1",
     pathDirs,
-    dataDir
+    dataDir,
+    agentContext: ["on", "true", "1", "yes"].includes((pick(env, "AGENT_CONTEXT") ?? "").trim().toLowerCase())
   };
 }
 function isLoopback(url) {
@@ -3413,7 +3472,7 @@ function persistEvidence(dataDir, jti, record) {
   try {
     const dir = join3(dataDir, "evidence");
     mkdirSync3(dir, { recursive: true, mode: 448 });
-    const name = createHash5("sha256").update(jti).digest("hex").slice(0, 32) + ".json";
+    const name = createHash6("sha256").update(jti).digest("hex").slice(0, 32) + ".json";
     writeFileSync2(join3(dir, name), JSON.stringify(record, null, 2) + "\n", { mode: 384, flag: "wx" });
     return `evidence/${name}`;
   } catch {
@@ -3514,7 +3573,7 @@ async function runHook(input, cfg, deps) {
   }
   let plan;
   try {
-    plan = buildPlan(input);
+    plan = buildPlan(input, cfg.agentContext ? agentContextFor(input, session) : void 0);
   } catch (e) {
     const msg = e instanceof PlanError ? e.message : "tool input could not be validated";
     return finish("deny", `refused: ${msg}`);
@@ -3710,8 +3769,15 @@ async function main() {
     deny("hook received malformed JSON; refusing the call");
     return;
   }
-  if (input.hook_event_name && input.hook_event_name !== "PreToolUse") return;
   const cfg = configFromEnv(process.env);
+  if (input.hook_event_name === "UserPromptSubmit") {
+    try {
+      rememberPrompt(input, cfg);
+    } catch {
+    }
+    return;
+  }
+  if (input.hook_event_name && input.hook_event_name !== "PreToolUse") return;
   const result = await runHook(input, cfg, { fetch: globalThis.fetch });
   if (result) emit(result);
 }

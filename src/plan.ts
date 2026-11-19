@@ -3,6 +3,11 @@
 // the tool will act on is in it, derived from the validated tool input and
 // nothing from the model's prose (no `description`). Session and call ids make
 // every plan unique, so a receipt for one call can never match another.
+//
+// One exception, off by default: with `agent_context` on, the plan also
+// carries `agent_task` / `agent_reason` / `agent_task_id` (prompt.ts). Those
+// are commentary, shown to the approver apart from the fields above under
+// "Agent says", and never used to decide what runs.
 
 import { createHash } from "node:crypto";
 import canonicalize from "canonicalize";
@@ -57,7 +62,7 @@ export const TAIL_LIMIT = 300;
  * Characters that change what a human sees without changing what runs:
  * C0 controls other than tab/newline, DEL, zero-width and bidi controls.
  */
-const DECEPTIVE_CHARS = new RegExp("[\\u0000-\\u0008\\u000b-\\u001f\\u007f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]");
+export const DECEPTIVE_CHARS = new RegExp("[\\u0000-\\u0008\\u000b-\\u001f\\u007f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]");
 
 const MASK = "•••";
 
@@ -131,8 +136,20 @@ function textFields(plan: Plan, name: string, value: string): void {
   if (DECEPTIVE_CHARS.test(value)) plan[`${name}_has_control_chars`] = true;
 }
 
+/**
+ * What the agent says about why it is asking, added to the plan under the
+ * platform's reserved keys so the approver sees it (under "Agent says") and
+ * the receipt covers it. Only sent when the operator turned `agent_context`
+ * on; see prompt.ts for where each value comes from and how it is cleaned.
+ */
+export interface AgentContextFields {
+  task?: string;
+  reason?: string;
+  taskId?: string;
+}
+
 /** Build the plan for a tool call, or throw PlanError when the input is not what the tool expects. */
-export function buildPlan(input: HookInput): Plan {
+export function buildPlan(input: HookInput, agent?: AgentContextFields): Plan {
   if (typeof input.session_id !== "string" || !ID.test(input.session_id)) {
     throw new PlanError("session_id missing or malformed");
   }
@@ -215,6 +232,18 @@ export function buildPlan(input: HookInput): Plan {
       if (!("input" in plan)) plan.input_sha256 = sha256(canonical);
       break;
     }
+  }
+
+  // Commentary last, and only if it fits: what the tool will act on must
+  // never be squeezed out of the plan, or refused, because of what the agent
+  // said about it.
+  if (agent) {
+    const extra: Plan = {};
+    if (agent.task) extra.agent_task = agent.task;
+    if (agent.reason) extra.agent_reason = agent.reason;
+    if (agent.taskId && (agent.task || agent.reason)) extra.agent_task_id = agent.taskId;
+    const withExtra = { ...plan, ...extra };
+    if (Buffer.byteLength(JSON.stringify(withExtra), "utf8") <= PLAN_BYTES_LIMIT) Object.assign(plan, extra);
   }
 
   const bytes = Buffer.byteLength(JSON.stringify(plan), "utf8");

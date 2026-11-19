@@ -8,9 +8,25 @@
           {
             "type": "command",
             "command": "node",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/phone-approval.mjs"],
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/phone-approval.mjs"
+            ],
             "timeout": 3660,
             "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/phone-approval.mjs"
+            ],
+            "timeout": 10
           }
         ]
       }

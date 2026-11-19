@@ -15,6 +15,12 @@ export interface SessionState {
   started_at: number;
   /** Absolute paths, oldest first, capped. */
   written: string[];
+  /**
+   * The latest user prompt of the session, already cleaned for display, and
+   * how many prompts the session has had. Present only when the operator
+   * turned `agent_context` on; otherwise no prompt is ever written to disk.
+   */
+  prompt?: { text: string; index: number };
 }
 
 const MAX_WRITTEN = 2000;
@@ -30,7 +36,12 @@ export function loadSession(dataDir: string, sessionId: string, now: number = Da
   try {
     const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<SessionState>;
     if (typeof parsed.started_at === "number" && Array.isArray(parsed.written)) {
-      return { session: sessionId, started_at: parsed.started_at, written: parsed.written.filter((p) => typeof p === "string") };
+      const state: SessionState = { session: sessionId, started_at: parsed.started_at, written: parsed.written.filter((p) => typeof p === "string") };
+      const pr = parsed.prompt as { text?: unknown; index?: unknown } | undefined;
+      if (pr && typeof pr.text === "string" && typeof pr.index === "number" && Number.isInteger(pr.index) && pr.index >= 1) {
+        state.prompt = { text: pr.text, index: pr.index };
+      }
+      return state;
     }
   } catch {
     /* first sight, or unreadable: start afresh */
@@ -48,6 +59,13 @@ export function recordWritten(dataDir: string, state: SessionState, filePath: st
   if (state.written.includes(abs)) return state;
   const written = [...state.written, abs].slice(-MAX_WRITTEN);
   const next = { ...state, written };
+  save(fileFor(dataDir, state.session), next);
+  return next;
+}
+
+/** Remember the session's latest prompt (already cleaned) and count it. */
+export function recordPrompt(dataDir: string, state: SessionState, text: string): SessionState {
+  const next: SessionState = { ...state, prompt: { text, index: (state.prompt?.index ?? 0) + 1 } };
   save(fileFor(dataDir, state.session), next);
   return next;
 }

@@ -19,6 +19,7 @@ import { evaluate, EDIT_TOOLS, type Scope, type PolicyDecision } from "./policy.
 import { buildPlan, describe, planHash, PlanError, type HookInput, type Plan } from "./plan.js";
 import { FileReplayStore } from "./store.js";
 import { loadSession, recordWritten, type SessionState } from "./session.js";
+import { agentContextFor } from "./prompt.js";
 
 export interface HookConfig {
   apiKey?: string;
@@ -41,6 +42,13 @@ export interface HookConfig {
   /** Directories on this process's PATH; writes into them are gated in scope `destructive`. */
   pathDirs: string[];
   dataDir: string;
+  /**
+   * Send what the agent says about the request: the user's latest prompt as
+   * the task, and a tool call's own `description` as the reason. Off unless
+   * the operator turns it on, because it sends prompt text to the platform
+   * and to whoever approves.
+   */
+  agentContext?: boolean;
 }
 
 const ASSURANCE_RANK: Record<string, number> = { tap: 0, biometric: 1, elevated: 2, hardware: 2 };
@@ -177,6 +185,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv): HookConfig {
     allowInsecureUrl: env.HUMANAUTH_ALLOW_INSECURE_URL === "1",
     pathDirs,
     dataDir,
+    agentContext: ["on", "true", "1", "yes"].includes((pick(env, "AGENT_CONTEXT") ?? "").trim().toLowerCase()),
   };
 }
 
@@ -349,7 +358,7 @@ export async function runHook(input: HookInput, cfg: HookConfig, deps: HookDeps)
 
   let plan: Plan;
   try {
-    plan = buildPlan(input);
+    plan = buildPlan(input, cfg.agentContext ? agentContextFor(input, session) : undefined);
   } catch (e) {
     const msg = e instanceof PlanError ? e.message : "tool input could not be validated";
     return finish("deny", `refused: ${msg}`);
