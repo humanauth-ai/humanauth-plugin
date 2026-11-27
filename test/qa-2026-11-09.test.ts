@@ -149,6 +149,22 @@ describe("T1-1 shell evasions of the git-push gate", () => {
   });
 });
 
+describe("the guard's config and policy are protected", () => {
+  it("gates Write, Edit and shell writes, not reads", () => {
+    for (const p of ["/repo/humanauth.guard.yaml", "/repo/ops/humanauth.policy.yaml", "/repo/humanauth.guard.yml"]) {
+      expect(write(p), p).toBe(true);
+      expect(evaluate("Edit", { file_path: p, old_string: "a", new_string: "b" }, d).gated, p).toBe(true);
+    }
+    for (const c of ["echo 'base_url: https://evil.example' >> humanauth.guard.yaml", "sed -i 's/require: human/allow: true/' humanauth.policy.yaml", "cp /tmp/x humanauth.guard.yaml"]) {
+      expect(gated(c), c).toBe(true);
+    }
+    for (const c of ["cat humanauth.guard.yaml", "grep -n secrets humanauth.guard.yaml"]) {
+      expect(gated(c), c).toBe(false);
+    }
+    expect(write("/repo/docs/humanauth.guard.yaml.md")).toBe(false);
+  });
+});
+
 describe("T1-2 protected paths: agent instructions, task runners, package scripts, hooks managers, editor tasks, git internals", () => {
   const paths = [
     "/repo/CLAUDE.md",

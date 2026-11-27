@@ -112,6 +112,9 @@ export const PROTECTED_PATHS: ReadonlyArray<{ re: RegExp; label: string; pathsOn
   // only a write to them gates.
   { re: /(^|\/)(CLAUDE|AGENTS)\.md$/i, label: "agent instructions", writesOnly: true },
   { re: /(^|\/)\.mcp\.json$/i, label: "MCP server config", writesOnly: true },
+  // The guard's files decide which host a stored credential is sent to and
+  // which calls need a person.
+  { re: /(^|\/)humanauth\.(guard|policy)\.ya?ml$/i, label: "humanauth guard config", writesOnly: true },
   { re: /(^|\/)\.husky(\/|$)/i, label: "git hooks (husky)", writesOnly: true },
   { re: /(^|\/)\.pre-commit-config\.ya?ml$/i, label: "git hooks (pre-commit)", writesOnly: true },
   { re: /(^|\/)lefthook(-local)?\.ya?ml$/i, label: "git hooks (lefthook)", writesOnly: true },

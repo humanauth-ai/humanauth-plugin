@@ -205,6 +205,30 @@ wrote are in the test suite.
 - **Needs Node.** Claude Code's hooks run `node`; without it on `PATH`
   every gated call is refused (fail closed) with a clear reason.
 
+## Keeping API keys away from Claude
+
+The plugin decides which calls need you. It does not hide credentials: a key
+in the environment or in a `.env` file is readable by anything Claude runs.
+[`@humanauth/guard`](https://docs.humanauth.ai/credential-broker/) holds the
+keys instead and adds them to the calls it makes for Claude:
+
+```sh
+npx @humanauth/guard run -- claude
+```
+
+Claude starts without the secret variables and with `HUMANAUTH_RELAY_URL`
+set, and calls an API as `curl "$HUMANAUTH_RELAY_URL/stripe/v1/charges"`.
+
+To be asked once per call and not twice, pick one place for the question:
+
+- **Let the plugin ask.** Leave the guard's policy at `default: allow`. The
+  plugin gates the `curl` that writes, as it does today; the guard only
+  holds the key.
+- **Let the guard ask.** Write `require: human` rules in the guard's policy.
+  The approval then covers the exact method, path and body, and the key is
+  attached only after that receipt verifies. Reads go through without a
+  prompt from either.
+
 ## Configuration reference
 
 | Option | Env fallback | Default |

@@ -1537,6 +1537,11 @@ var DeviceSignatureError = class extends HumanAuthVerifierError {
     super("DEVICE_SIG", m, options);
   }
 };
+var CosigVersionError = class extends HumanAuthVerifierError {
+  constructor(m) {
+    super("COSIG_VERSION", m);
+  }
+};
 var ReceiptReplayedError = class extends HumanAuthVerifierError {
   constructor(m) {
     super("REPLAY", m);
@@ -1598,6 +1603,19 @@ function buildCosigMessage(input) {
     String(input.decided_at)
   ].join("||");
 }
+var COSIG_V3_CONTEXT = "humanauth-cosig-v3";
+function buildCosigMessageV3(input) {
+  return [
+    COSIG_V3_CONTEXT,
+    input.role,
+    input.result,
+    input.plan_hash,
+    input.request_id,
+    input.huid,
+    input.device_id,
+    String(input.decided_at)
+  ].join("||");
+}
 function b64urlDecode(s) {
   return Buffer.from(s, "base64url");
 }
@@ -1610,7 +1628,8 @@ async function verifyCosig(receipt) {
       device_pubkey: a.device_pubkey,
       device_alg: a.device_alg,
       decided_at: a.decided_at,
-      device_sig: a.device_sig
+      device_sig: a.device_sig,
+      cosig_v: a.cosig_v
     });
   }
 }
@@ -1623,20 +1642,36 @@ async function verifyPrincipalCosig(receipt) {
     device_pubkey: p.device_pubkey,
     device_alg: p.device_alg,
     decided_at: p.intent_at,
-    device_sig: p.device_sig
+    device_sig: p.device_sig,
+    cosig_v: p.cosig_v
   });
 }
 async function verifyOneDeviceSig(receipt, entry) {
   const alg = entry.device_alg ?? "Ed25519";
   const rawPub = b64urlDecode(entry.device_pubkey);
   const sig = b64urlDecode(entry.device_sig);
-  const msg = new TextEncoder().encode(buildCosigMessage({
+  const fields = {
     plan_hash: receipt.ha.plan_hash,
     request_id: receipt.ha.request_id,
     huid: entry.huid,
     device_id: entry.device_id,
     decided_at: entry.decided_at
-  }));
+  };
+  let message2;
+  if (entry.cosig_v === 3) {
+    if (entry.role === "Principal") {
+      message2 = buildCosigMessageV3({ ...fields, role: "principal", result: "confirmed" });
+    } else {
+      const result = receipt.ha.result;
+      if (result !== "approved" && result !== "denied") {
+        throw new DeviceSignatureError(`${entry.role} ${entry.huid} on ${entry.device_id}: a v3 device signature cannot back a "${result}" receipt`);
+      }
+      message2 = buildCosigMessageV3({ ...fields, role: "approver", result });
+    }
+  } else {
+    message2 = buildCosigMessage(fields);
+  }
+  const msg = new TextEncoder().encode(message2);
   let pubKey;
   let verifyAlg;
   try {
@@ -1685,6 +1720,7 @@ var HumanAuthVerifier = class {
   replayStore;
   requirePrincipal;
   clockSkewSec;
+  minCosigVersion;
   getKey;
   constructor(opts) {
     if (!opts.jwksUri && !opts.jwks) {
@@ -1698,6 +1734,10 @@ var HumanAuthVerifier = class {
     this.replayStore = opts.replayStore;
     this.requirePrincipal = opts.requirePrincipal;
     this.clockSkewSec = opts.clockSkewSec ?? 60;
+    if (opts.minCosigVersion !== void 0 && opts.minCosigVersion !== 2 && opts.minCosigVersion !== 3) {
+      throw new Error("HumanAuthVerifier: `minCosigVersion` must be 2 or 3");
+    }
+    this.minCosigVersion = opts.minCosigVersion ?? 2;
     if (opts.jwks) {
       this.getKey = buildInlineKeyResolver(opts.jwks);
     } else {
@@ -1741,9 +1781,19 @@ var HumanAuthVerifier = class {
       throw new ReceiptNotApprovedError(`Receipt result is "${receipt.ha.result}", not "approved"`);
     }
     await verifyCosig(receipt);
+    if (this.minCosigVersion === 3) {
+      for (const a of receipt.ha.approvers) {
+        if (a.cosig_v !== 3) {
+          throw new CosigVersionError(`Approver ${a.huid} on ${a.device_id} signed the v2 bytes, which do not cover the decision; minCosigVersion is 3`);
+        }
+      }
+    }
     const principal = receipt.ha.principal;
     if (principal?.attestation === "device_sig") {
       await verifyPrincipalCosig(receipt);
+      if (this.minCosigVersion === 3 && principal.cosig_v !== 3) {
+        throw new CosigVersionError(`Principal ${principal.huid} signed the v2 bytes, which do not name the principal role; minCosigVersion is 3`);
+      }
     }
     const requirePrincipal = expected.requirePrincipal ?? this.requirePrincipal;
     if (requirePrincipal) {
@@ -1921,6 +1971,9 @@ function validateEnvelope(receipt) {
     if (a.reason_hash !== void 0 && typeof a.reason_hash !== "string") {
       throw new InvalidEnvelopeError(`${at}.reason_hash must be a string when present`);
     }
+    if (a.cosig_v !== void 0 && a.cosig_v !== 3) {
+      throw new InvalidEnvelopeError(`${at}.cosig_v must be 3 when present`);
+    }
   });
   const p = ha.principal;
   if (p !== void 0) {
@@ -1953,6 +2006,9 @@ function validateEnvelope(receipt) {
       }
       if (p.device_alg !== void 0 && p.device_alg !== "Ed25519" && p.device_alg !== "P256") {
         throw new InvalidEnvelopeError(`\`ha.principal.device_alg\` must be "Ed25519" or "P256" when present`);
+      }
+      if (p.cosig_v !== void 0 && p.cosig_v !== 3) {
+        throw new InvalidEnvelopeError("`ha.principal.cosig_v` must be 3 when present");
       }
     } else {
       if (p.device_id !== void 0 || p.device_pubkey !== void 0 || p.device_sig !== void 0 || p.intent_at !== void 0) {
@@ -2358,6 +2414,9 @@ var PROTECTED_PATHS = [
   // only a write to them gates.
   { re: /(^|\/)(CLAUDE|AGENTS)\.md$/i, label: "agent instructions", writesOnly: true },
   { re: /(^|\/)\.mcp\.json$/i, label: "MCP server config", writesOnly: true },
+  // The guard's files decide which host a stored credential is sent to and
+  // which calls need a person.
+  { re: /(^|\/)humanauth\.(guard|policy)\.ya?ml$/i, label: "humanauth guard config", writesOnly: true },
   { re: /(^|\/)\.husky(\/|$)/i, label: "git hooks (husky)", writesOnly: true },
   { re: /(^|\/)\.pre-commit-config\.ya?ml$/i, label: "git hooks (pre-commit)", writesOnly: true },
   { re: /(^|\/)lefthook(-local)?\.ya?ml$/i, label: "git hooks (lefthook)", writesOnly: true },
